@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """One dataset, end to end: open PR -> verify-pr verdict -> self-check -> merge -> badge.
 
-Usage:  cd benchmarks/<Model> && python <skill>/tools/cycle.py <DS>
-        (results/<DS>/{scores.txt,result.yaml} + meta.yaml (name, slug) must exist in cwd)
-Template generalized from benchmarks/SONAR-Full/_cycle.py (24/24 datasets, 2026-10-29).
-Bump BENCH_VERSION to the installed speech-spoof-bench before use.
+Usage:  cd $ARENA_WORK/<Model> && $ARENA_PY <skill>/tools/cycle.py <DS>
+        (needs results/<DS>/{scores.txt,result.yaml} and meta.yaml (name, slug) in cwd or cwd/model/)
+Env:    ARENA_SUBMITTER_HF, ARENA_SUBMITTER_CONTACT (required: the submission's submitter block);
+        optional GITHUB_TOKEN_FILE, LAB260_TOKEN_FILE, ARENA_PY (python for `reproduce`),
+        ARENA_BENCH_VERSION (default: the installed speech-spoof-bench), ARENA_GH_REPO,
+        CYCLE_VERIFY_WAIT / CYCLE_BADGE_WAIT (minutes).
 Exit:   0 merged + badged | 2 no result | 3 verify-pr red/silent | 4 self-check fail | 5 merge fail
 
 Order requested by the maintainer: verify-pr first, then our own self-check
@@ -12,6 +14,7 @@ Order requested by the maintainer: verify-pr first, then our own self-check
 Resumable: reuses an open PR, skips steps already done.
 """
 import hashlib, json, os, re, subprocess, sys, tempfile, time
+from datetime import date
 from pathlib import Path
 
 import requests
@@ -21,18 +24,33 @@ from huggingface_hub import HfApi
 ROOT = Path.cwd()
 MANIFEST_REPO = "SpeechAntiSpoofingBenchmarks/arena-manifest"
 SSB = "SpeechAntiSpoofingBenchmarks"
-_META = yaml.safe_load((ROOT / "meta.yaml").read_text())
+META_PATH = next((p for p in (ROOT / "meta.yaml", ROOT / "model" / "meta.yaml") if p.exists()), None)
+if META_PATH is None:
+    sys.exit(f"no meta.yaml in {ROOT} or {ROOT / 'model'}")
+_META = yaml.safe_load(META_PATH.read_text())
 _META = _META.get("system", _META)  # meta.yaml nests name/slug under system:
 NAME = _META["name"]
 SLUG = _META["slug"]  # lowercase
 MODEL_REPO = f"{SSB}/{NAME}"
-BENCH_VERSION = "speech-spoof-bench==0.4.1"
-TODAY = time.strftime("%Y-%m-%d")
+
+
+def _bench_version():
+    if os.environ.get("ARENA_BENCH_VERSION"):
+        return os.environ["ARENA_BENCH_VERSION"]
+    try:
+        import speech_spoof_bench
+        return f"speech-spoof-bench=={speech_spoof_bench.__version__}"
+    except ImportError:
+        from importlib.metadata import version
+        return f"speech-spoof-bench=={version('speech-spoof-bench')}"
+
+
+BENCH_VERSION = _bench_version()
+TODAY = date.today().isoformat()
 SUBMITTER = {"hf_username": os.environ["ARENA_SUBMITTER_HF"],      # HF account that submits (the maintainer)
              "contact": os.environ["ARENA_SUBMITTER_CONTACT"]}  # contact written into every submission
-GH = "https://api.github.com/repos/lab260ru/speech_spoof_bench/actions/workflows"
-GH_H = {"Authorization": f"Bearer {Path(os.environ.get('GITHUB_TOKEN_FILE', Path.home() / '.github_lab260ru_token')).read_text().strip()}",
-        "Accept": "application/vnd.github+json"}
+GH = f"https://api.github.com/repos/{os.environ.get('ARENA_GH_REPO', 'lab260ru/speech_spoof_bench')}/actions/workflows"
+GH_TOKEN_FILE = Path(os.environ.get("GITHUB_TOKEN_FILE", Path.home() / ".github_lab260ru_token"))
 LAB260_TOKEN = Path(os.environ.get("LAB260_TOKEN_FILE", Path.home() / ".lab260_hf_token"))
 ARENA = "https://huggingface.co/spaces/SpeechAntiSpoofingBenchmarks/SpeechAntiSpoofingArena"
 
@@ -73,7 +91,11 @@ def verdict(pr):
 
 
 def gh_dispatch(workflow, inputs):
-    r = requests.post(f"{GH}/{workflow}/dispatches", headers=GH_H, timeout=30,
+    if not GH_TOKEN_FILE.exists():
+        log(f"no GitHub token at {GH_TOKEN_FILE}; cannot dispatch {workflow}"); return
+    headers = {"Authorization": f"Bearer {GH_TOKEN_FILE.read_text().strip()}",
+               "Accept": "application/vnd.github+json"}
+    r = requests.post(f"{GH}/{workflow}/dispatches", headers=headers, timeout=30,
                       json={"ref": "main", "inputs": inputs})
     log(f"dispatched {workflow} -> HTTP {r.status_code}")
 
@@ -92,7 +114,7 @@ def wait(fn, minutes, every=20):
 
 
 def build_sub(res, scores_url, sha):
-    meta = yaml.safe_load((ROOT / "meta.yaml").read_text())
+    meta = yaml.safe_load(META_PATH.read_text())
     sysm = meta["system"]
     sub = {
         "schema_version": 4,
@@ -137,7 +159,9 @@ def self_check(sub, res):
         return False, f"n_skipped {sc['n_skipped']}/{sc['n_trials']} > 1%"
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
         f.write(dump(sub)); tmp = f.name
-    r = subprocess.run(["speech-spoof-bench", "reproduce", tmp, "--scoring"],
+    cli = ([os.environ["ARENA_PY"], "-m", "speech_spoof_bench.cli"] if os.environ.get("ARENA_PY")
+           else ["speech-spoof-bench"])
+    r = subprocess.run(cli + ["reproduce", tmp, "--scoring"],
                        capture_output=True, text=True)
     tail = (r.stdout + r.stderr).strip().splitlines()[-6:]
     return r.returncode == 0, f"{metric}={v:.4f}; reproduce rc={r.returncode}: " + " | ".join(tail)

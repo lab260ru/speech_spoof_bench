@@ -11,7 +11,7 @@
 
 # Plan (reviewed at the 🚦 PLAN GATE — before any probe/build/push)
 
-- **Dataset Name:** <Name>  (source casing, e.g. `ASVspoof5` — used verbatim for `benchmarks/<Name>/`, HF repo `SpeechAntiSpoofingBenchmarks/<Name>`, and the manifest id; no lowercase slug)
+- **Dataset Name:** <Name>  (source casing, e.g. `ASVspoof5` — used verbatim for `$ARENA_DATASETS/arena/<Name>/`, HF repo `SpeechAntiSpoofingBenchmarks/<Name>`, and the manifest id; no lowercase slug)
 - **Raw source (read-only):** audio dir <path>; protocol/label file <path>
 - **Date:** <YYYY-MM-DD>
 
@@ -31,7 +31,7 @@
 ## Build approach (confirm clean vs re-encode after the whole-set probe)
 - Source SR / format: <e.g. 16 kHz mono FLAC>; clip duration range: <s>
 - Path: <CLEAN raw-byte embed | re-encode (undecodable source)>  — finalize after the probe
-- Shard sizing: ~<300–420> MB/shard → ~<n> shards; reference dir to fork: <benchmarks/...>
+- Shard sizing: ~<300–420> MB/shard → ~<n> shards; reference dataset to fork: <SpeechAntiSpoofingBenchmarks/...>
 
 ## 🚦 PLAN GATE — present the above; await explicit OK. Probe/build/push nothing before this.
 
@@ -39,7 +39,7 @@
 
 # Execution log (filled autonomously after approval)
 
-- [ ] Scaffolded at `benchmarks/<N>/`; LICENSE/.gitattributes/.gitignore copied
+- [ ] Scaffolded at `$ARENA_DATASETS/arena/<N>/`; LICENSE/.gitattributes/.gitignore copied
 - [ ] **Whole-set decodability probe:** <fails>/<total> → path = <CLEAN | re-encode>
 - [ ] Read params: <workers>, sorted order; build time <m>; shards <n>; size <GB>; counts asserted
 - [ ] `validate-dataset ./<N> --skip-submissions` → D1–D7 green
@@ -50,7 +50,7 @@
 ## Land it (maintainer — autonomous, no hand-off)
 - [ ] Manifest PR merged (re-fetched `main`, confirmed purely additive, no silent drop): <merge confirm>
 - [ ] Baseline reproduced locally (`reproduce --scoring`, Δ EER 0.0, sha matched)
-- [ ] Reproduction block filled (`match: scoring`) + submission PR merged: <merge confirm>
+- [ ] Reproduction block filled (`match: inference`) + submission PR merged: <merge confirm>
 - [ ] Re-ingested (`ingest.load_state(force_refresh=True)`, row present, 0 warnings) + `cache.json` committed to Space
 - [ ] Live confirm: Space RUNNING, `/healthz` ok, `/badge/random-baseline/tier.json` shows the row
 

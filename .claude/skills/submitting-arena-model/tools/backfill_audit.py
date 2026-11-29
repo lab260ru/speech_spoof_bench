@@ -10,53 +10,56 @@ Tracks state via three checks per (model, dataset) pair:
 Runs in a loop until all pairs are merged or no progress for 5 rounds.
 
 Usage:
-    python backfill_audit.py
+    python backfill_audit.py --models AASIST,AASIST-L --datasets J-SPAW_LA,ArAD \\
+        [--submit-cmd "..." --resume-cmd "..."]
 
-Before running, update MODELS, DATASETS, MODEL_SLUG, MODEL_DISPLAY to match
-the current set of models and new datasets being backfilled.
+Models are dir names under $ARENA_WORK; name (as it appears in PR titles) and slug come
+from each model's meta.yaml ($ARENA_WORK/<M>/model/meta.yaml or $ARENA_WORK/<M>/meta.yaml).
 
-This script calls submit_one.py and resume_pr.py — keep those in /tmp or
-update the paths below.
+By default both fresh submits and resumes run tools/cycle.py <DS> (it reuses an open PR) with
+cwd = $ARENA_WORK/<M>. Custom commands are templates with {model}, {ds}, {pr}, {work}
+placeholders, e.g. --resume-cmd "python3 my_resume.py {model} {ds} {pr}".
 
 Environment:
-  HF_TOKEN         — maintainer HF token (SAS org write)
-  HF_LAB260_TOKEN  — lab260 token (for AASIST3)
+  ARENA_WORK       — per-model working dirs (required)
+  ARENA_PY         — python for cycle.py (default: this interpreter)
+  HF_TOKEN         — maintainer HF token (SAS org write); cycle.py also needs
+                     ARENA_SUBMITTER_HF / ARENA_SUBMITTER_CONTACT
 """
-import os, sys, subprocess, time
+import argparse, os, shlex, subprocess, sys, time
 from pathlib import Path
+
+import yaml
 from huggingface_hub import HfApi
 
-os.environ.setdefault("HF_LAB260_TOKEN", "")  # set before running if needed
-
-# ── Update these per backfill run ───────────────────────────────────────────
-BASE = Path(os.environ.get("ARENA_BENCHMARKS", "benchmarks")).resolve()  # the benchmarks/ dir
 SSB = "SpeechAntiSpoofingBenchmarks"
+CYCLE = Path(__file__).resolve().parent / "cycle.py"
 
-MODELS = [
-    "WhisperMFCCMesoNet", "W2V2-AASIST", "XLSR-SLS", "AASIST3",
-    "ResCapsGuard", "Res2TCNGuard", "RawTFNet", "Nes2Net", "AASIST", "AASIST-L",
-]
-DATASETS = ["J-SPAW_LA", "ArAD", "DeepVoice", "ODSS", "DECRO", "HABLA"]
+ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+ap.add_argument("--models", required=True, help="comma-separated model dirs under $ARENA_WORK")
+ap.add_argument("--datasets", required=True, help="comma-separated dataset names (SpeechAntiSpoofingBenchmarks/<DS>)")
+ap.add_argument("--submit-cmd", default=None, help="template; default: cycle.py {ds} in {work}")
+ap.add_argument("--resume-cmd", default=None, help="template; default: cycle.py {ds} in {work}")
+ap.add_argument("--timeout", type=int, default=3600, help="seconds per submit/resume call")
+ARGS = ap.parse_args()
 
-MODEL_SLUG = {
-    "WhisperMFCCMesoNet": "whisper-mfcc-mesonet",
-    "W2V2-AASIST":        "w2v2-aasist",
-    "XLSR-SLS":           "xlsr-sls",
-    "AASIST3":            "aasist3",
-    "ResCapsGuard":       "rescapsguard",
-    "Res2TCNGuard":       "res2tcnguard",
-    "RawTFNet":           "rawtfnet",
-    "Nes2Net":            "nes2net",
-    "AASIST":             "aasist",
-    "AASIST-L":           "aasist-l",
-}
+BASE = Path(os.environ["ARENA_WORK"]).resolve()
+PY = os.environ.get("ARENA_PY", sys.executable)
+MODELS = [m for m in ARGS.models.split(",") if m]
+DATASETS = [d for d in ARGS.datasets.split(",") if d]
 
+
+def _meta(model):
+    for p in (BASE / model / "model" / "meta.yaml", BASE / model / "meta.yaml"):
+        if p.exists():
+            m = yaml.safe_load(p.read_text())
+            return m.get("system", m)
+    raise SystemExit(f"no meta.yaml for {model} under {BASE / model}")
+
+
+MODEL_SLUG = {m: str(_meta(m)["slug"]).lower() for m in MODELS}
 # Display name as it appears in PR titles (used to find existing open PRs)
-MODEL_DISPLAY = {k: k for k in MODELS}
-
-SUBMIT_ONE = "/tmp/submit_one.py"   # update if moved
-RESUME_PR  = "/tmp/resume_pr.py"    # update if moved
-# ── End config ──────────────────────────────────────────────────────────────
+MODEL_DISPLAY = {m: _meta(m)["name"] for m in MODELS}
 
 api = HfApi()
 
@@ -66,8 +69,7 @@ def log(msg):
 
 
 def is_locally_merged(model, ds):
-    slug = MODEL_SLUG[model]
-    p = BASE / model / "submissions" / ds / f"{slug}.yaml"
+    p = BASE / model / "submissions" / ds / f"{MODEL_SLUG[model]}.yaml"
     return p.exists() and "reproduced_by:" in p.read_text()
 
 
@@ -75,11 +77,27 @@ def is_compute_ready(model, ds):
     return (BASE / model / "results" / ds / "result.yaml").exists()
 
 
+def _cmd(template, model, ds, pr=""):
+    if template is None:
+        return [PY, str(CYCLE), ds]
+    return shlex.split(template.format(model=model, ds=ds, pr=pr, work=BASE / model))
+
+
 def is_active_process(model, ds):
-    result = subprocess.run(["pgrep", "-a", "python3"], capture_output=True, text=True)
-    for line in result.stdout.splitlines():
-        if f"submit_one.py {model} {ds}" in line or f"resume_pr.py {model} {ds}" in line:
-            return True
+    """A running submit/resume for this pair: its cmdline matches and (for cycle.py) cwd is the model dir."""
+    wants = [" ".join(_cmd(ARGS.submit_cmd, model, ds)), " ".join(_cmd(ARGS.resume_cmd, model, ds))]
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit() or int(proc.name) == os.getpid():
+            continue
+        try:
+            cmd = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode().strip()
+            cwd = os.readlink(proc / "cwd")
+        except OSError:
+            continue
+        for w in wants:
+            tail = w.split(" ", 1)[-1]  # ignore the interpreter path
+            if tail and tail in cmd and (CYCLE.name not in tail or Path(cwd) == BASE / model):
+                return True
     return False
 
 
@@ -102,13 +120,13 @@ def find_open_pr_for_model(open_prs, model):
 
 def run_submit(model, ds):
     log(f"  Fresh submit: {model}/{ds}")
-    r = subprocess.run(["python3", SUBMIT_ONE, model, ds], timeout=1400)
+    r = subprocess.run(_cmd(ARGS.submit_cmd, model, ds), cwd=BASE / model, timeout=ARGS.timeout)
     return r.returncode == 0
 
 
 def run_resume(model, ds, pr_num):
     log(f"  Resume PR#{pr_num}: {model}/{ds}")
-    r = subprocess.run(["python3", RESUME_PR, model, ds, str(pr_num)], timeout=1400)
+    r = subprocess.run(_cmd(ARGS.resume_cmd, model, ds, pr_num), cwd=BASE / model, timeout=ARGS.timeout)
     return r.returncode == 0
 
 

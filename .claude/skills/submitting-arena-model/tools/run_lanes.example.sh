@@ -1,44 +1,43 @@
 #!/bin/bash
-# EXAMPLE (SONAR-Full, 2026-10-28): one compute lane per GPU. Copy into benchmarks/<Model>/ and adapt
-# the model module/class, GPU indices and dataset split. Each lane writes results/<DS>/result.yaml
-# (or results/<DS>/FAILED); tools/run_submit.sh picks results up as they land.
-# 2026-10-28 21:58: user allowed the 3x RTX 5060 Ti too. One lane per GPU (nvidia-smi idx, PCI order).
-# TRT class picks the engine for the visible card from trt_sonar-full.json (RTX_4070_Ti_SUPER / RTX_5060_Ti).
-B=${ARENA_BENCHMARKS:?set to the benchmarks/ dir}; M=$B/SONAR-Full; cd $M
-export CUDA_DEVICE_ORDER=PCI_BUS_ID PYTHONPATH=$M OMP_NUM_THREADS=1
+# EXAMPLE: one compute lane per granted GPU. Copy next to $ARENA_WORK/<Model>/ and adapt the dataset
+# split per lane. Each lane writes results/<DS>/result.yaml (or touches results/<DS>/FAILED);
+# tools/run_submit.sh picks results up as they land.
+#
+# Usage: MODEL=<Model> GPUS="<idx> <idx> ..." setsid nohup bash run_lanes.sh >> $ARENA_WORK/logs/<Model>_lanes.log 2>&1 &
+#   GPUS = nvidia-smi -L indices the user granted for THIS job (PCI order). Never assume indices.
+#   USE_TRT=1 -> the TRT class from arena_entry.yaml (engine must exist for each lane's card:
+#   tools/build_engines.py), else the PyTorch class.
+set -u
+: "${ARENA_WORK:?}" "${ARENA_PY:?}" "${MODEL:?set MODEL=<Model>}" "${GPUS:?set GPUS=\"<idx> ...\"}"
+W=$ARENA_WORK/$MODEL; LOGS=$ARENA_WORK/logs; mkdir -p "$LOGS"; cd "$W"
+export CUDA_DEVICE_ORDER=PCI_BUS_ID PYTHONPATH=$W/model OMP_NUM_THREADS=1
+
+# module:class from the model's own arena_entry.yaml (no central registry).
+ENTRY=$("$ARENA_PY" - "$W/model/arena_entry.yaml" "${USE_TRT:-0}" <<'EOF'
+import sys, yaml
+e = yaml.safe_load(open(sys.argv[1]))
+trt = sys.argv[2] == "1" and e.get("trt_module")
+print(f"{e['trt_module']}:{e['trt_class']}" if trt else f"{e['module']}:{e['class']}")
+EOF
+) || exit 1
+echo "model $MODEL entry $ENTRY gpus $GPUS $(date +%T)"
+
 fail () { mkdir -p results/$1; touch results/$1/FAILED; echo "FAILED $1 $(date +%T)"; }
-std () {  # gpu ds
+std () {  # gpu ds  -- standard parquet dataset registered with `speech-spoof-bench local set`
   [ -f results/$2/result.yaml ] && return
-  echo "START $2 gpu$1 $(date +%T)"
-  CUDA_VISIBLE_DEVICES=$1 speech-spoof-bench run --model-module trt_sonar_full:SONARFullTRT \
-    --datasets SpeechAntiSpoofingBenchmarks/$2 --output-dir ./results > logs/run_$2.log 2>&1 || fail $2
+  echo "START $2 gpu$1 $(date +%T) $(nvidia-smi -i $1 --query-gpu=name --format=csv,noheader)"
+  CUDA_VISIBLE_DEVICES=$1 "$ARENA_PY" -m speech_spoof_bench.cli run --model-module "$ENTRY" \
+    --datasets SpeechAntiSpoofingBenchmarks/$2 --output-dir ./results > "$LOGS/${MODEL}_run_$2.log" 2>&1 || fail $2
   echo "DONE $2 gpu$1 $(date +%T) $(grep -h eer_percent results/$2/result.yaml 2>/dev/null)"
 }
-lane0 () { std 0 ASVspoof2021_DF; }
-lane1 () { std 1 ASVspoof5; }
-lane3 () {
-  cd $B
-  [ -f $M/results/ADD22_eval_31/result.yaml ] || { echo "START ADD22_eval_31 gpu3 $(date +%T)"
-    python3 _score_localdir.py SONAR-Full trt_sonar_full:SONARFullTRT ADD22_eval_31 \
-      ${ADD22_AUDIO:?local ADD22 track3 test audio dir} --gpu 3 > $M/logs/run_ADD22_eval_31.log 2>&1 || (cd $M; fail ADD22_eval_31)
-    echo "DONE ADD22_eval_31 gpu3 $(date +%T) $(grep -h eer_percent $M/results/ADD22_eval_31/result.yaml 2>/dev/null)"; }
-  [ -f $M/results/ADD2023_track12_test_r1/result.yaml ] || { echo "START ADD2023_track12_test_r1 gpu3 $(date +%T)"
-    python3 _score_localdir.py SONAR-Full trt_sonar_full:SONARFullTRT ADD2023_track12_test_r1 \
-      ${ADD23_AUDIO:?local ADD2023 track1.2 testR1 wav dir} --gpu 3 > $M/logs/run_ADD2023_track12_test_r1.log 2>&1 || (cd $M; fail ADD2023_track12_test_r1)
-    echo "DONE ADD2023_track12_test_r1 gpu3 $(date +%T) $(grep -h eer_percent $M/results/ADD2023_track12_test_r1/result.yaml 2>/dev/null)"; }
-  [ -f $M/results/EmoSpoofTTS/result.yaml ] || { echo "START EmoSpoofTTS gpu3 $(date +%T)"
-    python3 EmoSpoofTTS/_score_emospoof.py SONAR-Full --gpu 3 > $M/logs/run_EmoSpoofTTS.log 2>&1 || (cd $M; fail EmoSpoofTTS)
-    echo "DONE EmoSpoofTTS gpu3 $(date +%T) $(grep -h srr_complement $M/results/EmoSpoofTTS/result.yaml 2>/dev/null)"; }
-}
-lane2 () {  # after XMAD (already running on idx2) finishes
-  until [ -f results/XMAD/result.yaml ] || ! pgrep -f "datasets SpeechAntiSpoofingBenchmarks/XMAD" >/dev/null; do sleep 60; done
-  [ -f results/XMAD/result.yaml ] || fail XMAD
-  echo "DONE XMAD gpu2 $(date +%T) $(grep -h eer_percent results/XMAD/result.yaml 2>/dev/null)"
-  [ -f results/LRLspoof/result.yaml ] && return
-  echo "START LRLspoof gpu2 $(date +%T)"; mkdir -p results/LRLspoof
-  (cd $B && python3 LRLspoof/_score_lrlspoof.py --model sonar-full --gpu 2 --out $M/results/LRLspoof/scores.txt --workers 32 \
-     && python3 _finalize_lrl.py SONAR-Full) > logs/run_LRLspoof.log 2>&1 || fail LRLspoof
-  echo "DONE LRLspoof gpu2 $(date +%T) $(grep -h srr_complement results/LRLspoof/result.yaml 2>/dev/null)"
-}
-lane0 & lane1 & lane2 & lane3 & wait
+
+# Split the dataset list over the granted GPUs (cheapest first in each lane; DeepVoice early, it gates
+# the 1-SRR sets). Non-standard sets (RuASD/RuASD-Hard, LRLspoof, EmoSpoofTTS, ADD labels-only) go
+# through their drivers (tools/ruasd_multi.py, ...) in a lane of their own.
+read -r -a G <<< "$GPUS"
+lane () { local gpu=$1; shift; for ds in "$@"; do std "$gpu" "$ds"; done; }
+lane "${G[0]}" DeepVoice HABLA ASVspoof2019_LA &
+[ ${#G[@]} -gt 1 ] && lane "${G[1]}" InTheWild ASVspoof5 &
+# [ ${#G[@]} -gt 2 ] && ( cd "$W" && "$ARENA_PY" <skill>/tools/ruasd_multi.py --assign "$MODEL:${G[2]}" --finalize ) &
+wait
 echo "COMPUTE ALL DONE $(date +%T)"

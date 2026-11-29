@@ -34,8 +34,8 @@ Grep this file by symptom. Each entry: what you see -> why -> what to do.
 | `change_discussion_status(status=...)` TypeError | parameter is `new_status=` | |
 | PR comment method missing | it is `comment_discussion(...)` (PRs are discussions) | |
 | 403 writing to `lab260/*` | fine-grained SAS token is entity-scoped | use the lab260 token for that repo only |
-| Model name rejected / clashes | model names may not reuse a dataset name (SONAR -> SONAR-Full) | check `benchmarks/*/eval.yaml` dirs and SAS dataset repos at plan time |
-| Badge "404: badge not found" | shields.io splits on `-`; `_` renders as space | escape `-` -> `--`, `_` -> `__` (package fixed 2026-10-28; re-dispatch post-merge-badge repairs old comments) |
+| Model name rejected / clashes | model names may not reuse a dataset name (SONAR -> SONAR-Full) | check the manifest ids and `SpeechAntiSpoofingBenchmarks/*` dataset repos at plan time |
+| Badge "404: badge not found" | shields.io splits on `-`; `_` renders as space | escape `-` -> `--`, `_` -> `__` (fixed in the package; re-dispatch post-merge-badge repairs old comments) |
 | Paper has no arXiv | schema requires `paper.arxiv_id` | put the DOI there and the DOI link in `url` |
 | `huggingface-cli` fails | deprecated | use `hf` |
 | `list_repo_files` order flaps | order-unstable | sort before hashing/comparing |
@@ -49,16 +49,19 @@ Grep this file by symptom. Each entry: what you see -> why -> what to do.
 | `reproduce` drifts | double resampling | wrappers never resample; only custom drivers do |
 | Passes at bs=1, wrong at bs>1 | batch bug (padding/attention pool; AMSDF squeezes B=1) | test real `batch_size > 1` |
 | TooManySkips | >5 % skipped | fix audio handling (ffmpeg fallback for 0-length `data` chunk WAVs) |
-| `sox_effects` OSError libsox.so | torchaudio ships bindings without the library | conda env with `sox`, add its `lib` to `LD_LIBRARY_PATH` |
+| `sox_effects` OSError libsox.so | torchaudio ships bindings without the library | install libsox (e.g. `apt install libsox-dev`) or point `LD_LIBRARY_PATH` at a dir holding `libsox.so` |
 | fairseq `ConfigKeyError` / missing `crop_seq_to_multiple` | cross-version cfg drift | `merge_with_parent(Wav2Vec2Config(), state["cfg"]["model"], remove_missing=True)`, build, strict load; `.to(device)` before `.eval()` |
 | TRT scores diverge on full data though build parity passed | TF32 in FP32 engines compounds in deep/unrolled nets | clear `BuilderFlag.TF32`; verify full-dataset EER; else PyTorch |
 | ONNX export > 2 GB fails | protobuf limit | dynamo export with external data |
 | TRT "incompatible device" in a 2-card process | engine picked by `get_device_name(0)` | pick by the current device (`set_device` first) |
+| TRT class loads but no engine for this card | sidecar has no key for this GPU name | `tools/build_engines.py` on the granted card (parity-checked), or run PyTorch |
 | Second model in one process gets the first's `_net` | module name clash | purge the first model dir from `sys.modules` |
 | Background job died at ~60 min | subagent background limit | run long jobs on the main agent or `setsid`-detached |
-| Lane restarted from zero after reboot | runner opens `scores.txt` with "w" | `_batch4/resume_run.py`; restart submit loops too |
+| Lane restarted from zero after reboot | stock runner opens `scores.txt` with "w" | use a resumable driver (keeps complete lines, skips done uids, e.g. `tools/ruasd_multi.py`) or back `scores.txt` up first; restart submit loops too |
 | Waiter never exits | `pgrep -f` matches its own command line | watch logs / markers |
 | HDD read crawls (~65 files/s) | random reads on spinning disk | read in sorted filename order (~7x); ~64 workers max |
+| Driver can't find a model's class | `arena_entry.yaml` missing/wrong in the model dir | add it (module, class, trt_module, trt_class, sample_rate, devices) - drivers have no other registry |
+| Wrapper fails on another machine: file not found | absolute path to weights in the wrapper | resolve weights relative to `__file__`, fall back to `hf_hub_download` |
 | Thread oversubscription (resample 3x slower) | BLAS threads per worker | `OMP_NUM_THREADS=1`, `torch.set_num_threads(1)` |
 | Whole-set decode probe silently reaped on huge sets | long separate pass | fold decode-verify into the resumable shard build + self-resuming loop |
 
@@ -87,7 +90,8 @@ Grep this file by symptom. Each entry: what you see -> why -> what to do.
 - DECRO: en/ch stems collide -> `en_`/`ch_` prefixes.
 - AntiDeepfake (14 NII models): trained on most public corpora incl. ASVspoof 2019 LA eval -> scored only
   where allowed (ArAD, InTheWild); `logits[:,1]` = real logit; fixed 4 s window.
-- RuASD: WebDataset tars (`<key>.json` + `<key>.wav`), key = `sample_id`, mixed 16-48 kHz; `group` raw ->
-  `lab260/RuASD`, augmented -> `SpeechAntiSpoofingBenchmarks/RuASD-Hard`. Provenance `[RuASD]` only
+- RuASD: `lab260/RuASD` Parquet configs `raw-*` / `augmented-*` (`sample_id`, `audio` bytes, `label`,
+  `group`, ...; keep a copy in `$ARENA_DATASETS/RuASD_parquet/data/`), utterance_id = `sample_id`, mixed
+  16-48 kHz; `group` raw -> `lab260/RuASD`, augmented -> `SpeechAntiSpoofingBenchmarks/RuASD-Hard`. Provenance `[RuASD]` only
   (Common Voice ru bona fide deliberately not listed, like CVoiceFake).
 - Default eval window for new models: the repo's native crop, usually 4 s (64,000-64,600 samples).

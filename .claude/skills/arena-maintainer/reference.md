@@ -50,6 +50,7 @@ Grep this file by symptom. Each entry: what you see -> why -> what to do.
 | Passes at bs=1, wrong at bs>1 | batch bug (padding/attention pool; AMSDF squeezes B=1) | test real `batch_size > 1` |
 | TooManySkips | >5 % skipped | fix audio handling (ffmpeg fallback for 0-length `data` chunk WAVs) |
 | `sox_effects` OSError libsox.so | torchaudio ships bindings without the library | install libsox (e.g. `apt install libsox-dev`) or point `LD_LIBRARY_PATH` at a dir holding `libsox.so` |
+| `sox_effects` segfaults (rc -11) after installing libsox | distro ships the `sox_ng` 14.7 fork (`libsox.so -> libsox_ng.so`); torchaudio 2.7's sox ext needs libsox **14.4.2** | unpack Ubuntu 24.04's `libsox3_14.4.2+git20190427-4build4_amd64.deb` (sha256 from the noble Packages index) with `dpkg-deb -x` into a private dir, add `libsox.so -> libsox.so.3`, and set `LD_LIBRARY_PATH` to it for that model only (e.g. WhisperMFCCMesoNet); verify with `parity.py` (PyTorch vs live) |
 | fairseq `ConfigKeyError` / missing `crop_seq_to_multiple` | cross-version cfg drift | `merge_with_parent(Wav2Vec2Config(), state["cfg"]["model"], remove_missing=True)`, build, strict load; `.to(device)` before `.eval()` |
 | TRT scores diverge on full data though build parity passed | TF32 in FP32 engines compounds in deep/unrolled nets | clear `BuilderFlag.TF32`; verify full-dataset EER; else PyTorch |
 | ONNX export > 2 GB fails | protobuf limit | dynamo export with external data |

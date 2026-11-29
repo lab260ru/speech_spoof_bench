@@ -5,7 +5,8 @@
 #
 # Usage: bash envs/setup_inference_env.sh <env-dir>     (or set ARENA_ENV)
 #        then: export ARENA_PY=<env-dir>/bin/python
-# Needs: a C/C++ toolchain (Debian/Ubuntu: sudo apt install build-essential), git, python3 with venv,
+# Needs: a C/C++ toolchain (Debian/Ubuntu: sudo apt install build-essential), libsox (libsox-dev, used by
+#        torchaudio sox_effects in some wrappers, e.g. WhisperMFCCMesoNet), git, python3 with venv,
 #        an NVIDIA driver new enough for CUDA 12.8. No conda.
 set -euo pipefail
 ENV=${1:-${ARENA_ENV:?usage: setup_inference_env.sh <env-dir> (or set ARENA_ENV)}}

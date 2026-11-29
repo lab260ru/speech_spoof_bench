@@ -216,8 +216,19 @@ Some Core entries ship only `data/labels.parquet` + `eval.yaml`; the audio lives
   of the shards, per-file resample, fan-out to several models (module/class from each
   `arena_entry.yaml`), writes both RuASD and RuASD-Hard scores in one pass, resumable; `--finalize`
   writes each `result.yaml`. Then `tools/ruasd_submit.py <Model>` uploads both scores, runs
-  `reproduce --scoring`, stamps the reproduction block and commits the yamls to each dataset repo
-  (lab260 token for `lab260/RuASD`, `HF_TOKEN` for RuASD-Hard). See each tool's `--help`.
+  `reproduce --scoring`, stamps the reproduction block (`match: inference` by default — the
+  maintainer re-ran the model, ★) and commits the yamls to each dataset repo
+  (`LAB260_TOKEN_FILE` if your `HF_TOKEN` can't write `lab260/*`). See each tool's `--help`.
+  Many models at once: write a plan `{"<gpu>": [["ModelA","ModelB"], ...]}` and start one
+  `setsid nohup $ARENA_PY tools/lanes.py PLAN.json <gpu>` per granted GPU. Each pass runs
+  `build_engines.py` → `parity.py` (J-SPAW_LA: PyTorch here vs the live scores = environment check,
+  TRT vs PyTorch = the |ΔEER| ≤ 0.25 / Spearman ≥ 0.999 rule) → `ruasd_multi.py --trt --finalize`
+  (TRT only where parity passed) → `ruasd_submit.py`. A model whose PyTorch parity run fails or
+  doesn't reproduce its live scores is skipped (`$ARENA_WORK/<Model>/SKIPPED`), never submitted.
+  Smoke first: `ruasd_multi.py --assign "<Model>:<gpu>" --trt --limit 2000 --out-suffix _smoke`.
+  Throughput: the slowest model in a pass sets the pace (bounded queues) — group models of similar
+  speed. On 8× RTX 6000 Ada: ~1,150 clips/s for AASIST-L alone, 65–100 clips/s for passes with an
+  SSL-1B/2B model.
 - **ADD22_eval_31 / ADD2023_track12_test_r1** (audio from the challenge organisers in
   `$ARENA_DATASETS/external/<DS>/`): a local-dir driver walking `labels.parquet` (uid → file), same
   resample/resume rules; then the normal `cycle.py` PR path.
@@ -323,5 +334,7 @@ Check compute readiness by `result.yaml` (written at the end), never `scores.txt
 | `run_submit.sh "<DS list>"` | one-PR-at-a-time submit loop over `cycle.py` |
 | `run_lanes.example.sh` | per-GPU compute lanes to copy and adapt |
 | `ruasd_multi.py` / `ruasd_submit.py` | RuASD + RuASD-Hard: multi-model single-reader scoring / submit |
-| `build_engines.py` | TensorRT engine per model for the current GPU, with parity |
+| `build_engines.py --gpu N <Model...>` | TensorRT engine per model for that card (sidecar key = card name), with build parity |
+| `parity.py --gpu N <Model...>` | full small-dataset parity: PyTorch vs live scores (env check) and TRT vs PyTorch → `parity.json` |
+| `lanes.py PLAN.json <gpu>` | one compute lane: engines → parity → RuASD scoring → submit, per pass |
 | `force_merge.py`, `backfill_audit.py`, `tidy_submissions.py` | backfill and clean-up helpers |

@@ -6,52 +6,63 @@ drops all verify runs). As maintainer, scores are verified locally — fill the
 reproduction block directly and merge.
 
 Usage:
-    python force_merge.py <MODEL> <DS> <PR_NUM>
+    python force_merge.py <MODEL> <DS> <PR_NUM> [--model-repo ORG/REPO]
 
-Before running, update:
-  - TODAY / BENCH_VERSION constants below
-  - MODEL_CFG if models have changed
-  - DS_REVISIONS (not needed here, but keep MODEL_CFG in sync with submit_one.py)
+<MODEL> is the dir name under $ARENA_WORK; name/slug come from its meta.yaml
+($ARENA_WORK/<MODEL>/model/meta.yaml or $ARENA_WORK/<MODEL>/meta.yaml). The model
+repo holding the scores defaults to SpeechAntiSpoofingBenchmarks/<name>; repos
+outside that org (e.g. lab260/AASIST3) are written with the lab260 token.
+Date = today; bench version = the installed speech-spoof-bench
+(override: ARENA_BENCH_VERSION).
 
 Environment:
-  HF_TOKEN         — maintainer HF token (SAS org write) (PR/merge ops)
-  HF_LAB260_TOKEN  — lab260 token (for models hosted outside SSB org, e.g. AASIST3)
+  ARENA_WORK        — per-model working dirs (required)
+  HF_TOKEN          — maintainer HF token (SAS org write) (PR/merge ops)
+  HF_LAB260_TOKEN   — lab260 token, or LAB260_TOKEN_FILE (default ~/.lab260_hf_token)
 """
-import os, sys, time, re, tempfile
+import argparse, os, sys, time, re, tempfile
+from datetime import date
 from pathlib import Path
 import yaml
 from huggingface_hub import HfApi, hf_hub_download
 
-# ── Update these per run ────────────────────────────────────────────────────
-BASE = Path(os.environ.get("ARENA_BENCHMARKS", "benchmarks")).resolve()  # the benchmarks/ dir
-TODAY = "2026-06-10"           # update to actual run date
-BENCH_VERSION = "speech-spoof-bench==0.3.4"  # update to installed version
 SSB = "SpeechAntiSpoofingBenchmarks"
 
-# slug, scores_hf_repo, is_external_org (needs HF_LAB260_TOKEN for score uploads)
-MODEL_CFG = {
-    "XLSR-SLS":          ("xlsr-sls",            f"{SSB}/XLSR-SLS",           False),
-    "Nes2Net":           ("nes2net",              f"{SSB}/Nes2Net",            False),
-    "W2V2-AASIST":       ("w2v2-aasist",          f"{SSB}/W2V2-AASIST",        False),
-    "WhisperMFCCMesoNet":("whisper-mfcc-mesonet", f"{SSB}/WhisperMFCCMesoNet", False),
-    "AASIST3":           ("aasist3",              "lab260/AASIST3",            True),
-    "RawTFNet":          ("rawtfnet",             f"{SSB}/RawTFNet",           False),
-    "AASIST":            ("aasist",               f"{SSB}/AASIST",             False),
-    "AASIST-L":          ("aasist-l",             f"{SSB}/AASIST-L",           False),
-    "ResCapsGuard":      ("rescapsguard",         f"{SSB}/ResCapsGuard",       False),
-    "Res2TCNGuard":      ("res2tcnguard",         f"{SSB}/Res2TCNGuard",       False),
-}
-# ── End config ──────────────────────────────────────────────────────────────
 
-MODEL, DS, PR_NUM = sys.argv[1], sys.argv[2], int(sys.argv[3])
-slug, scores_repo, is_external = MODEL_CFG[MODEL]
-dataset_repo = f"{SSB}/{DS}"
+def bench_version():
+    if os.environ.get("ARENA_BENCH_VERSION"):
+        return os.environ["ARENA_BENCH_VERSION"]
+    import speech_spoof_bench
+    return f"speech-spoof-bench=={speech_spoof_bench.__version__}"
+
+
+ap = argparse.ArgumentParser(description="Force-merge one open submission PR (maintainer).")
+ap.add_argument("model"); ap.add_argument("ds"); ap.add_argument("pr", type=int)
+ap.add_argument("--model-repo", help="HF model repo holding the scores (default SSB/<meta name>)")
+args = ap.parse_args()
+
+BASE = Path(os.environ["ARENA_WORK"]).resolve()
+TODAY = date.today().isoformat()
+BENCH_VERSION = bench_version()
+MODEL, DS, PR_NUM = args.model, args.ds, args.pr
 model_dir = BASE / MODEL
+meta_path = next((p for p in (model_dir / "model" / "meta.yaml", model_dir / "meta.yaml") if p.exists()), None)
+if meta_path is None:
+    sys.exit(f"no meta.yaml under {model_dir}")
+_meta = yaml.safe_load(meta_path.read_text())
+_meta = _meta.get("system", _meta)
+slug = str(_meta["slug"]).lower()
+scores_repo = args.model_repo or f"{SSB}/{_meta['name']}"
+is_external = not scores_repo.startswith(f"{SSB}/")
+dataset_repo = f"{SSB}/{DS}"
 sub_dir = model_dir / "submissions" / DS
 pr_yaml_path = f"submissions/{slug}.yaml"
 
 hf_token = os.environ["HF_TOKEN"]
 lab260_token = os.environ.get("HF_LAB260_TOKEN", "")
+_lab_file = Path(os.environ.get("LAB260_TOKEN_FILE", Path.home() / ".lab260_hf_token"))
+if not lab260_token and is_external and _lab_file.exists():
+    lab260_token = _lab_file.read_text().strip()
 scores_token = lab260_token if is_external else hf_token
 api = HfApi(token=hf_token)
 scores_api = HfApi(token=scores_token)

@@ -7,9 +7,10 @@ One commit per dataset repo, doing three things:
      block when the merged submissions/<slug>.yaml holds the same scores (same sha);
   3. system.params_millions -> one value per model (the largest declared, i.e. the
      counted one; the Arena already displays that and warns about the mismatch).
-Also applies 1 and 3 to the local copies in benchmarks/<Model>/submissions/.
+Also applies 1 and 3 to the local copies in $ARENA_WORK/<Model>/submissions/ (--work).
 
 Dry run by default; pass --apply to commit. Then re-ingest the Arena (cache.json).
+lab260/* repos are written with the token in LAB260_TOKEN_FILE (default ~/.lab260_hf_token).
 """
 from __future__ import annotations
 
@@ -21,8 +22,7 @@ import yaml
 from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi, hf_hub_download
 
 ORG = "SpeechAntiSpoofingBenchmarks"
-LAB260_TOKEN = os.path.expanduser("~/.lab260_hf_token")
-ROOT = os.path.dirname(os.path.abspath(__file__)).split("/.claude/")[0]
+LAB260_TOKEN = os.path.expanduser(os.environ.get("LAB260_TOKEN_FILE", "~/.lab260_hf_token"))
 
 
 def dataset_repos() -> list[str]:
@@ -55,6 +55,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--keep", default="m1", help="comma-separated slugs left as ✔ scoring")
+    ap.add_argument("--work", default=os.environ.get("ARENA_WORK"),
+                    help="per-model working dirs holding local submission copies (default $ARENA_WORK; "
+                         "unset -> skip local copies)")
     args = ap.parse_args()
     keep = {s.strip().lower() for s in args.keep.split(",") if s.strip()}
 
@@ -120,7 +123,10 @@ def main() -> None:
           f"{totals['stray']} stray files deleted")
 
     n_local = 0
-    for p in glob.glob(f"{ROOT}/benchmarks/*/submissions/*/*.yaml"):
+    if not args.work:
+        print("local copies: skipped (no --work / ARENA_WORK)")
+        return
+    for p in glob.glob(os.path.join(args.work, "*", "submissions", "*", "*.yaml")):
         s = yaml.safe_load(open(p))
         if isinstance(s, dict) and fix(s, keep, params):
             n_local += 1
